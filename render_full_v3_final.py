@@ -74,6 +74,9 @@ def check_model(headers, modality, model):
             "Free access not confirmed: " + model)
     if modality != "chat":
         require(entry.get("modality") == modality, "Unexpected media modality.")
+    if modality == "image" and model == "sensenova/sensenova-u1.5-lite" and "pricing" not in entry:
+        print("SenseNova: documented free image model.")
+        return
     pricing = entry.get("pricing") or {}
     require(isinstance(pricing, dict) and (tier == "free" or any(k not in ("currency", "unit") and v is not None for k, v in pricing.items())), "Unknown pricing format.")
     for key, value in pricing.items():
