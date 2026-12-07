@@ -244,7 +244,14 @@ def production_slot(kind,scheduled,period,mode,now=None):
 
 @flow(name='curioverse-preview-v3', log_prints=True, retries=0, timeout_seconds=550)
 def preview_video(kind='intro', scheduled=False, period='manual'):
-    require(kind in ('intro','short') and scheduled is False and period=='manual','Only manual private intro/short pilots are enabled.')
+    require((not scheduled and kind in ('intro','short') and period=='manual') or (scheduled and kind=='short' and period=='pm'),'Invalid production parameters.')
+    when=None
+    if scheduled:
+        from prefect.runtime import flow_run
+        expected=flow_run.scheduled_start_time
+        if expected is None or abs((datetime.now(timezone.utc)-expected.astimezone(timezone.utc)).total_seconds())>3600:
+            print('STOP: stale scheduled run.'); return {'status':'skipped'}
+        when=expected.astimezone(ZoneInfo('Europe/Rome'))
     start=time.monotonic()
     auth={'Authorization':'Bearer '+Secret.load('curioverse-xkiro').get()}
     control={'Authorization':'Bearer '+Secret.load('curioverse-video-upload').get()}
@@ -255,8 +262,8 @@ def preview_video(kind='intro', scheduled=False, period='manual'):
     # Verify assets and local renderer before reserving a job or calling generation APIs.
     v4.brand_font(88); v4.brand_logo()
     check_budget(auth); check_model(auth,'image',IMAGE)
-    slot=production_slot(kind,False,'manual',mode)
-    claim=ctl(control,'claim',{'slot':slot,'kind':kind,'scheduled':False,'expected_mode':mode})
+    slot=production_slot(kind,scheduled,period,mode,when)
+    claim=ctl(control,'claim',{'slot':slot,'kind':kind,'scheduled':scheduled,'expected_mode':mode})
     if not claim.get('claimed'):
         print('STOP:',claim.get('reason','not allowed'));return {'status':'skipped'}
     require(claim.get('mode')=='private','Unexpected mode.')
