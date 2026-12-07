@@ -125,6 +125,23 @@ def script_valid(data, kind):
     return data
 
 def make_script(auth, kind, topic, url, evidence):
+    for attempt in range(2):
+        try:
+            return make_script_once(
+                auth, kind, topic, url, evidence
+            )
+        except (ValueError, KeyError, TypeError):
+            if attempt == 1:
+                raise
+            print("Invalid script format. Rewriting.")
+        except RuntimeError as exc:
+            if str(exc) != "Editorial source check rejected the script." or attempt == 1:
+                raise
+            print("Editorial rejection. Rewriting.")
+        topic += " - Use only simple facts explicitly supported by the source."
+    raise RuntimeError("Editorial validation failed.")
+
+def make_script_once(auth, kind, topic, url, evidence):
     if kind=='intro':
         return {'title':'Welcome to Curioverse Originals','description':'Explore space, science, technology and thought-provoking questions.','thumbnail':'STAY CURIOUS','tags':['science','space','curiosity'],'scenes':[{'narration':x,'visual':y} for x,y in INTRO[:7]+INTRO[-1:]]}
     spec='12 scenes, each 75 to 115 words; aim for 1100 to 1250 total words' if kind=='long' else '8 scenes, each 9 to 17 words; aim for 90 to 115 total words; each narration must be under 155 characters'
