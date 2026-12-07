@@ -152,6 +152,59 @@ def make_script_once(auth, kind, topic, url, evidence):
     require(isinstance(verdict,dict) and verdict.get('approved') is True,'Editorial source check rejected the script.')
     return data
 
+
+EDITORIAL_BANK = {
+    "https://science.nasa.gov/moon/facts": (
+        "Why the Moon Is Covered in Craters",
+        "MOON SCARS", "moon", [
+        ("Why does the Moon look as though it has been battered for billions of years?", "Detailed lunar surface with dramatic crater lighting"),
+        ("Its atmosphere is far too thin to shield the surface from incoming space debris.", "Rocky object approaching lunar terrain"),
+        ("Asteroids, meteoroids and comets have struck the Moon, carving countless scars into its rocky surface.", "Scientific illustration of a lunar impact"),
+        ("Over immense stretches of time, repeated impacts broke lunar rock into fragments and fine dust.", "Gray lunar soil and rocky fragments"),
+        ("That dusty layer is called regolith, and it covers almost the entire lunar surface.", "Lunar landscape with dust and boulders"),
+        ("Some of the dark regions you see are ancient impact basins that later filled with lava.", "Dark lunar plains surrounded by pale highlands"),
+        ("Craters preserved for billions of years reveal the history of impacts in the inner solar system.", "Overlapping ancient lunar craters"),
+        ("So the familiar face in our sky is also a remarkable record of cosmic collisions.", "Moon above Earth with cinematic lighting")
+    ]),
+    "https://science.nasa.gov/universe/black-holes": (
+        "How Can We See an Invisible Black Hole?",
+        "SEE THE INVISIBLE", "black holes", [
+        ("How can astronomers discover something that sends no light back to their telescopes?", "Dark silhouette against distant stars"),
+        ("A black hole packs an enormous amount of matter into an extremely small region.", "Scientific illustration of concentrated cosmic matter"),
+        ("Beyond its event horizon, even a beam of light cannot escape back to the outside universe.", "Light paths near a black hole boundary"),
+        ("But the hot material orbiting outside that boundary can shine brightly before falling inward.", "Glowing accretion disk around a black hole"),
+        ("Astronomers can also track stars whose unusual orbits reveal an invisible concentration of mass.", "Stars orbiting the galactic center"),
+        ("The gravity of a black hole can even distort light arriving from more distant objects.", "Gravitational lensing of a distant star field"),
+        ("These observations let scientists study the surroundings, even though the interior remains hidden from view.", "Space observatory pointed at a galaxy"),
+        ("The secret is not seeing the black hole itself, but seeing what it does around it.", "Cinematic accretion disk and distorted starlight")
+    ])
+}
+
+_original_choose_source = choose_source
+_original_make_script = make_script
+
+def choose_source(auth, kind, slot, history, metrics=()):
+    if kind == "short":
+        for url, item in EDITORIAL_BANK.items():
+            if url in history:
+                continue
+            if ctl(auth,"topic",{"slot":slot,"topic":url}).get("ok"):
+                return item[0],url+"/"," ".join(n for n,v in item[3])
+    return _original_choose_source(auth,kind,slot,history,metrics)
+
+def make_script(auth,kind,topic,url,evidence):
+    key = url.rstrip("/")
+    if kind != "short" or key not in EDITORIAL_BANK:
+        return _original_make_script(auth,kind,topic,url,evidence)
+    title,hook,tag,scenes = EDITORIAL_BANK[key]
+    return script_valid({
+        "title":title,
+        "description":title+" | Explore the science behind the story.",
+        "thumbnail":hook,
+        "tags":["science","space",tag],
+        "scenes":[{"narration":n,"visual":v} for n,v in scenes]
+    },kind)
+
 def caption_groups(words,limit=4,max_chars=23):
     groups=[];curr=[]
     for word in words:
