@@ -85,3 +85,28 @@ def finish(clips,durations,root,*,test=False):
     m=re.search(r'Duration: (\d+):(\d+):(\d+\.\d+)',info);require(m is not None,'Unknown duration.');actual=int(m[1])*3600+int(m[2])*60+float(m[3]);require(abs(actual-total)<1.5,'Timeline mismatch.')
     v4.run_ffmpeg('-xerror','-i',out,'-map','0:v:0','-map','0:a:0','-f','null','-',timeout=150)
     return out
+
+
+def prepare_speech(voice, text, audio, root, index):
+    # Short chunks avoid exceeding the speech model's phoneme window.
+    words=text.split(); chunks=[]; part=[]
+    for word in words:
+        part.append(word)
+        if len(part)>=30 or (len(part)>=12 and word.endswith(('.', '!', '?', ';'))):
+            chunks.append(part); part=[]
+    if part: chunks.append(part)
+    samples=[]; captions=[]; rate=None; methods=[]
+    for j,chunk in enumerate(chunks):
+        tmp=root/f'long-voice-{index}-{j}.wav'
+        caps,method=v4.make_speech(voice,' '.join(chunk),tmp)
+        arr,sr=sf.read(tmp,dtype='float32')
+        require(arr.ndim==1 and len(arr)>0 and np.all(np.isfinite(arr)) and sr>0,'Invalid long voice audio.')
+        require(rate is None or rate==sr,'Long voice sample rate mismatch.')
+        require(abs(sum(c[2] for c in caps)-len(arr)/sr)<.06,'Long voice timing mismatch.')
+        rate=sr; samples.append(arr); captions.extend(caps); methods.append(method); tmp.unlink()
+    require(bool(samples),'Missing long voice.')
+    merged=np.concatenate(samples); seconds=len(merged)/rate
+    require(.5<=seconds<=90,'Long scene duration outside bounds.')
+    require(abs(sum(c[2] for c in captions)-seconds)<.06,'Long voice timing mismatch.')
+    sf.write(audio,merged,rate,subtype='PCM_16')
+    return captions, 'model_timing' if all(m=='model_timing' for m in methods) else 'mixed_or_estimated_timing', seconds
