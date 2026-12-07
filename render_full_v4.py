@@ -120,10 +120,12 @@ from PIL import ImageFilter
 
 @lru_cache(maxsize=32)
 def brand_font(size):
-    for name in ('Montserrat-ExtraBold.ttf','DejaVuSans-Bold.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'):
-        try: return ImageFont.truetype(name,size)
-        except OSError: pass
-    raise RuntimeError('Bold caption font unavailable.')
+    font = ImageFont.truetype(
+        str(Path(__file__).with_name("Montserrat.ttf")), size
+    )
+    font.set_variation_by_axes([800])
+    return font
+
 
 @lru_cache(maxsize=1)
 def brand_logo():
@@ -390,6 +392,11 @@ def preview_video():
     plan=validate_plan(PLAN)
     with tempfile.TemporaryDirectory() as folder:
         root=Path(folder)
+        create_caption(
+            ["SPACE", "IS", "SILENT"], 0, 1,
+            root/"brand-check.png"
+        )
+        print("Logo and font verified.")
         voice=load_voice(root)
         speech=[]
         for i,scene in enumerate(plan['scenes']):
