@@ -114,34 +114,66 @@ def run_ffmpeg(*args, timeout=100):
                    check=True, timeout=timeout, capture_output=True)
 
 
+# CURIOVERSE BRAND STYLE V1
+from functools import lru_cache
+from PIL import ImageFilter
+
+@lru_cache(maxsize=32)
+def brand_font(size):
+    for name in ('Montserrat-ExtraBold.ttf','DejaVuSans-Bold.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'):
+        try: return ImageFont.truetype(name,size)
+        except OSError: pass
+    raise RuntimeError('Bold caption font unavailable.')
+
+@lru_cache(maxsize=1)
+def brand_logo():
+    with Image.open(Path(__file__).with_name('curioverse_logo.png')) as src:
+        logo=src.convert('RGBA')
+    logo.thumbnail((190,175),Image.Resampling.LANCZOS)
+    return logo
+
 def create_caption(words, index, active, path):
-    canvas = Image.new("RGBA", (WIDTH, HEIGHT))
-    draw = ImageDraw.Draw(canvas)
-    def font(size):
-        try: return ImageFont.truetype("DejaVuSans-Bold.ttf", size)
-        except OSError: return ImageFont.load_default(size=size)
-    # Keep text clear of Shorts UI: right margin and lower safe area.
-    draw.rounded_rectangle((62, 155, 402, 210), radius=16, fill=(5,12,25,175))
-    draw.text((80, 169), "CURIOVERSE / SCIENCE", font=font(24), fill=(240,249,255,255))
-    if index == 0:
-        draw.text((70, 315), "SPACE IS", font=font(100), fill="white", stroke_width=5, stroke_fill=(4,9,20,255))
-        draw.text((70, 435), "SILENT?", font=font(114), fill=(88,235,255,255), stroke_width=5, stroke_fill=(4,9,20,255))
-    size=92
+    canvas=Image.new('RGBA',(WIDTH,HEIGHT))
+    # Original logo, stable position, subtle dark shadow for bright scenes.
+    logo=brand_logo(); shadow=Image.new('RGBA',canvas.size)
+    alpha=logo.getchannel('A'); shade=Image.new('RGBA',logo.size,(0,0,0,0)); shade.putalpha(alpha.point(lambda a:int(a*.8)))
+    shadow.paste(shade,(62,112)); canvas.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(5)))
+    canvas.alpha_composite(logo,(56,106))
+    draw=ImageDraw.Draw(canvas)
+    if index==0:
+        draw.text((70,315),'SPACE IS',font=brand_font(100),fill='white',stroke_width=5,stroke_fill=(4,9,20,255))
+        draw.text((70,435),'SILENT?',font=brand_font(114),fill=(88,235,255,255),stroke_width=5,stroke_fill=(4,9,20,255))
+    # Keep every word in a stable position while the active word changes color.
+    words=[str(w).upper() for w in words]
+    size=88; spacing=19; limit=790
     while True:
-        sizes=[size+8 if j==active else size for j in range(len(words))]
-        fs=[font(z) for z in sizes]
-        widths=[draw.textlength(w.upper(),font=f) for w,f in zip(words,fs)]
-        total=sum(widths)+18*(len(words)-1)
-        if total<=760 or size<=28: break
-        size-=4
-    x= (WIDTH-total)/2-55
-    for j,w in enumerate(words):
-        draw.text((x,1300),w.upper(),font=fs[j],fill=(90,235,255,255) if j==active else (255,255,255,255),stroke_width=7,stroke_fill=(3,8,18,255),anchor="lm")
-        x+=widths[j]+18
+        f=brand_font(size)
+        widths=[draw.textlength(w,font=f) for w in words]
+        def line_width(a,b): return sum(widths[a:b])+spacing*max(0,b-a-1)
+        if line_width(0,len(words))<=limit:
+            rows=[(0,len(words))]; break
+        options=[(max(line_width(0,k),line_width(k,len(words))),abs(line_width(0,k)-line_width(k,len(words))),k) for k in range(1,len(words))]
+        if options:
+            largest,_,k=min(options)
+            if largest<=limit:
+                rows=[(0,k),(k,len(words))]; break
+        size-=3
+        if size<25: raise RuntimeError('Caption cannot fit safe area.')
+    # Two-line captions, centered within the Shorts safe zone, away from right UI.
+    cx=490; center_y=1260; step=int(size*1.12)
+    for r,(a,b) in enumerate(rows):
+        y=center_y+(r-(len(rows)-1)/2)*step
+        x=cx-line_width(a,b)/2
+        for j in range(a,b):
+            w=words[j]
+            draw.text((x+3,y+6),w,font=f,anchor='lm',fill=(0,0,0,230),stroke_width=9,stroke_fill=(0,0,0,220))
+            draw.text((x,y),w,font=f,anchor='lm',fill=(75,255,45,255) if j==active else (255,255,255,255),stroke_width=5,stroke_fill=(9,9,12,255))
+            x+=widths[j]+spacing
     for i in range(SCENE_COUNT):
         x=72+i*105
         draw.rounded_rectangle((x,1430,x+92,1437),radius=3,fill=(83,204,255,240) if i<=index else (220,230,240,100))
     canvas.save(path)
+
 
 
 def load_voice(root):
@@ -182,7 +214,7 @@ def make_speech(model, text, audio):
             require(np.all(np.isfinite(samples)) and rate>0, 'Invalid voice audio.')
             sf.write(audio,samples,rate,subtype='PCM_16')
             edges=[0.0]+starts[1:]+[seconds]
-            return [(words[i//3*3:i//3*3+3],i%3,edges[i+1]-edges[i]) for i in range(len(words))], 'model_timing'
+            return [(words[i//5*5:i//5*5+5],i%5,edges[i+1]-edges[i]) for i in range(len(words))], 'model_timing'
     # Fallback: generate short phrases separately. Each caption uses the exact
     # duration of its own audio segment, rather than inventing word timestamps.
     pieces=[]; captions=[]; rate=None
@@ -196,9 +228,13 @@ def make_speech(model, text, audio):
         require(rate is None or rate==sr, 'Inconsistent sample rate.')
         rate=sr
         pieces.append(part)
-        captions.append((group,-1,len(part)/sr))
+        # Fallback preserves natural phrase audio; word timing is estimated within that phrase.
+        weights=[max(2,len(re.sub(r'[^A-Za-z0-9]','',w))+2) for w in group]
+        total_weight=sum(weights)
+        for j,weight in enumerate(weights):
+            captions.append((group,j,(len(part)/sr)*weight/total_weight))
     sf.write(audio,np.concatenate(pieces),rate,subtype='PCM_16')
-    return captions,'measured_phrase_timing'
+    return captions,'estimated_word_timing'
 
 
 def render_scene(picture, audio, captions, index, root):
