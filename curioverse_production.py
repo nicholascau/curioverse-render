@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 from prefect import flow
 from prefect.blocks.system import Secret
 import curioverse_render_engine as v4
+import curioverse_long_engine as long_engine
 from curioverse_render_engine import API, UPLOAD, CHAT, IMAGE, MAX_VIDEO, require, request, read_json, check_budget, check_model, load_voice, make_speech, download_image
 
 
@@ -111,14 +112,14 @@ def script_valid(data, kind):
     for k,limit in [('title',90),('description',700),('thumbnail',40)]:
         v=data.get(k);require(isinstance(v,str) and 2<=len(v)<=limit and not any(c in v for c in '<>\x00'),'Invalid '+k)
     tags=data.get('tags');require(isinstance(tags,list) and 1<=len(tags)<=8 and all(isinstance(t,str) and 1<=len(t)<=32 and t.isascii() for t in tags),'Invalid tags.')
-    scenes=data.get('scenes'); n=8
+    scenes=data.get('scenes'); n=12 if kind=='long' else 8
     require(isinstance(scenes,list) and len(scenes)==n,'Wrong scene count.')
     all_words=[]
     for scene in scenes:
         require(isinstance(scene,dict),'Invalid scene.')
         text=scene.get('narration'); prompt=scene.get('visual')
-        lo,hi=(9,17)
-        require(isinstance(text,str) and text.isascii() and len(text)<=155 and all(len(w)<=18 for w in text.split()) and lo<=len(text.split())<=hi and not re.search(r'[{}\\<>\x00-\x1f]',text),'Scene narration outside bounds.')
+        lo,hi=(75,115) if kind=='long' else (9,17)
+        require(isinstance(text,str) and text.isascii() and len(text)<=(850 if kind=='long' else 155) and all(len(w)<=18 for w in text.split()) and lo<=len(text.split())<=hi and not re.search(r'[{}\\<>\x00-\x1f]',text),'Scene narration outside bounds.')
         require(isinstance(prompt,str) and 12<=len(prompt)<=300 and not any(c in prompt for c in '<>\x00'),'Bad visual description.')
         all_words.append(' '.join(text.lower().split()))
     require(len(set(all_words))==len(all_words),'Repeated scenes.')
@@ -243,9 +244,9 @@ def production_slot(kind,scheduled,period,mode,now=None):
     return now.date().isoformat()+'-'+kind+'-'+(period if scheduled else 'manual')
 
 
-@flow(name='curioverse-preview-v3', log_prints=True, retries=0, timeout_seconds=550)
+@flow(name='curioverse-preview-v3', log_prints=True, retries=0, timeout_seconds=1650)
 def preview_video(kind='intro', scheduled=False, period='manual'):
-    require((not scheduled and kind in ('intro','short') and period=='manual') or (scheduled and kind=='short' and period in ('am','pm')),'Invalid production parameters.')
+    require((not scheduled and kind in ('intro','short','long') and period=='manual') or (scheduled and kind in ('short','long') and period in ('am','pm','long')),'Invalid production parameters.')
     when=None
     if scheduled:
         from prefect.runtime import flow_run
@@ -253,14 +254,20 @@ def preview_video(kind='intro', scheduled=False, period='manual'):
         if expected is None or abs((datetime.now(timezone.utc)-expected.astimezone(timezone.utc)).total_seconds())>3600:
             print('STOP: stale scheduled run.'); return {'status':'skipped'}
         when=expected.astimezone(ZoneInfo('Europe/Rome'))
-        if when.hour not in (12,18) or when.minute!=0:
+        if when.minute!=0 or (when.hour not in (12,18) and not (when.hour==20 and when.weekday() in (1,4))):
             print('STOP: unexpected scheduled time.'); return {'status':'skipped'}
-        period='am' if when.hour==12 else 'pm'
+        kind='long' if when.hour==20 else 'short'
+        period='long' if kind=='long' else ('am' if when.hour==12 else 'pm')
     start=time.monotonic()
     auth={'Authorization':'Bearer '+Secret.load('curioverse-xkiro').get()}
     control={'Authorization':'Bearer '+Secret.load('curioverse-video-upload').get()}
     history=ctl(control,'history',{})
     mode=history['mode']
+    if kind=='long':
+        if history.get('long_budget_version')!=1:
+            print('STOP: install long budget guard in dashboard.');return {'status':'skipped'}
+        if (scheduled and not history.get('long_tested')) or (not scheduled and mode!='private'):
+            print('STOP: private long test required first.');return {'status':'skipped'}
     if mode not in ('private','public'):
         print('STOP: enable approved YouTube mode only after checking free quota.'); return {'status':'skipped'}
     # Verify assets and local renderer before reserving a job or calling generation APIs.
@@ -285,26 +292,38 @@ def preview_video(kind='intro', scheduled=False, period='manual'):
         v4.PRODUCTION_HOOK=hook
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
-            v4.create_caption(['STAY','CURIOUS'],0,1,root/'brand-check.png')
-            voice=load_voice(root); clips=[]; durations=[]
+            if kind=='long':
+                long_engine.caption(['STAY','CURIOUS'],1,root/'brand-check.png')
+            else:
+                v4.create_caption(['STAY','CURIOUS'],0,1,root/'brand-check.png')
+            voice=load_voice(root); clips=[]; durations=[]; thumb=None
             for i,scene in enumerate(data['scenes']):
-                require(time.monotonic()-start<440,'Time budget exhausted before upload.')
+                require(time.monotonic()-start<(1260 if kind=='long' else 440),'Time budget exhausted before upload.')
                 audio=root/f'voice-{i}.wav'; captions,method=make_speech(voice,scene['narration'],audio)
                 check_budget(auth); check_model(auth,'image',IMAGE)
-                job=read_json('POST','/images/generations',auth,{'model':IMAGE,'n':1,'size':'1024x1792','prompt':'Original cinematic scientific illustration, '+scene['visual']+', no lettering, logos or watermark'},expected=(200,202))
+                job=read_json('POST','/images/generations',auth,{'model':IMAGE,'n':1,'size':'1792x1024' if kind=='long' else '1024x1792','prompt':'Original cinematic scientific illustration, '+scene['visual']+', no lettering, logos or watermark'},expected=(200,202))
                 picture=root/f'picture-{i}.png'; download_image(auth,str(uuid.UUID(job['id'])),picture)
-                clip,duration=v4.render_scene(picture,audio,captions,i,root); clips.append(clip); durations.append(duration)
+                if kind=='long':
+                    if i==0:thumb=long_engine.thumbnail(picture,hook,root)
+                    clip,duration=long_engine.render_scene(picture,audio,captions,i,root)
+                else:
+                    clip,duration=v4.render_scene(picture,audio,captions,i,root)
+                clips.append(clip); durations.append(duration)
                 print(f'Scene {i+1}/{len(data["scenes"])} rendered: {method}.')
-            require(30<=sum(durations)<=65,'Duration outside pilot target.')
-            joined=root/'joined.mp4'; video=root/'final.mp4'
-            v4.join_scenes(clips,joined); v4.mix_original_audio(joined,durations,video)
-            v4.validate_video(video,durations)
+            if kind=='long':
+                video=long_engine.finish(clips,durations,root)
+                require(time.monotonic()-start<1500,'Long upload time budget exhausted.')
+            else:
+                require(30<=sum(durations)<=65,'Duration outside pilot target.')
+                joined=root/'joined.mp4'; video=root/'final.mp4'
+                v4.join_scenes(clips,joined); v4.mix_original_audio(joined,durations,video)
+                v4.validate_video(video,durations)
             # Authorize only after the video passed validation; never retry an ambiguous upload.
             upload_started=True
             credentials=ctl(control,'upload-auth',{'slot':slot})
             require(credentials.get('privacy')==mode,'Dashboard visibility changed: upload refused.')
-            video_id=youtube_upload(credentials,video,None,data,url,kind)
-            ctl(control,'finish',{'slot':slot,'state':'uploaded','video_id':video_id,'title':title,'elapsed':time.monotonic()-start,'note':'Approved '+mode+' vertical production'})
+            video_id=youtube_upload(credentials,video,thumb,data,url,kind)
+            ctl(control,'finish',{'slot':slot,'state':'uploaded','video_id':video_id,'title':title,'elapsed':time.monotonic()-start,'note':'Approved '+mode+' '+('landscape' if kind=='long' else 'vertical')+' production'})
             print('YOUTUBE '+mode.upper()+' UPLOAD CONFIRMED',video_id)
             return {'status':'uploaded','video_id':video_id}
     except Exception as exc:
