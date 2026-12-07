@@ -227,6 +227,7 @@ def youtube_upload(credentials,video,thumb,data,source,kind):
             uploaded=r.json()
     vid=uploaded.get('id');require(isinstance(vid,str) and re.fullmatch(r'[A-Za-z0-9_-]{11}',vid),'Upload confirmation missing; do not retry.')
     require(uploaded.get('snippet',{}).get('channelId')==credentials['channel_id'],'Unexpected uploaded channel; inspect YouTube Studio.')
+    require(uploaded.get('status',{}).get('privacyStatus')==credentials['privacy'],'Upload visibility not confirmed; inspect YouTube Studio, do not retry.')
     # A thumbnail failure must not trigger a repeat upload.
     if thumb is not None and kind!='short':
         try:
@@ -244,7 +245,7 @@ def production_slot(kind,scheduled,period,mode,now=None):
 
 @flow(name='curioverse-preview-v3', log_prints=True, retries=0, timeout_seconds=550)
 def preview_video(kind='intro', scheduled=False, period='manual'):
-    require((not scheduled and kind in ('intro','short') and period=='manual') or (scheduled and kind=='short' and period=='pm'),'Invalid production parameters.')
+    require((not scheduled and kind in ('intro','short') and period=='manual') or (scheduled and kind=='short' and period in ('am','pm')),'Invalid production parameters.')
     when=None
     if scheduled:
         from prefect.runtime import flow_run
@@ -252,13 +253,16 @@ def preview_video(kind='intro', scheduled=False, period='manual'):
         if expected is None or abs((datetime.now(timezone.utc)-expected.astimezone(timezone.utc)).total_seconds())>3600:
             print('STOP: stale scheduled run.'); return {'status':'skipped'}
         when=expected.astimezone(ZoneInfo('Europe/Rome'))
+        if when.hour not in (12,18) or when.minute!=0:
+            print('STOP: unexpected scheduled time.'); return {'status':'skipped'}
+        period='am' if when.hour==12 else 'pm'
     start=time.monotonic()
     auth={'Authorization':'Bearer '+Secret.load('curioverse-xkiro').get()}
     control={'Authorization':'Bearer '+Secret.load('curioverse-video-upload').get()}
     history=ctl(control,'history',{})
     mode=history['mode']
-    if mode!='private':
-        print('STOP: enable private YouTube mode only after checking free quota.'); return {'status':'skipped'}
+    if mode not in ('private','public'):
+        print('STOP: enable approved YouTube mode only after checking free quota.'); return {'status':'skipped'}
     # Verify assets and local renderer before reserving a job or calling generation APIs.
     v4.brand_font(88); v4.brand_logo()
     check_budget(auth); check_model(auth,'image',IMAGE)
@@ -266,7 +270,7 @@ def preview_video(kind='intro', scheduled=False, period='manual'):
     claim=ctl(control,'claim',{'slot':slot,'kind':kind,'scheduled':scheduled,'expected_mode':mode})
     if not claim.get('claimed'):
         print('STOP:',claim.get('reason','not allowed'));return {'status':'skipped'}
-    require(claim.get('mode')=='private','Unexpected mode.')
+    require(claim.get('mode')==mode,'Unexpected mode.')
     upload_started=False; title=''
     try:
         if kind=='intro':
@@ -298,10 +302,10 @@ def preview_video(kind='intro', scheduled=False, period='manual'):
             # Authorize only after the video passed validation; never retry an ambiguous upload.
             upload_started=True
             credentials=ctl(control,'upload-auth',{'slot':slot})
-            require(credentials.get('privacy')=='private','Private-only pilot: upload refused.')
+            require(credentials.get('privacy')==mode,'Dashboard visibility changed: upload refused.')
             video_id=youtube_upload(credentials,video,None,data,url,kind)
-            ctl(control,'finish',{'slot':slot,'state':'uploaded','video_id':video_id,'title':title,'elapsed':time.monotonic()-start,'note':'Private vertical pilot'})
-            print('YOUTUBE PRIVATE UPLOAD CONFIRMED',video_id)
+            ctl(control,'finish',{'slot':slot,'state':'uploaded','video_id':video_id,'title':title,'elapsed':time.monotonic()-start,'note':'Approved '+mode+' vertical production'})
+            print('YOUTUBE '+mode.upper()+' UPLOAD CONFIRMED',video_id)
             return {'status':'uploaded','video_id':video_id}
     except Exception as exc:
         try:ctl(control,'finish',{'slot':slot,'state':'uncertain' if upload_started else 'failed','title':title,'elapsed':time.monotonic()-start,'note':str(exc)[:160] if isinstance(exc,RuntimeError) else type(exc).__name__})
