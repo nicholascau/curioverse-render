@@ -36,15 +36,30 @@ def require(condition, message):
 
 
 def request(method, url, *, expected=(200,), **kwargs):
-    # Never print credentials, response bodies, or retry generation automatically.
-    try:
-        r = requests.request(method, url, allow_redirects=False, **kwargs)
-    except requests.RequestException:
-        raise RuntimeError("Network error or timeout; no automatic retry.") from None
-    if r.status_code not in expected:
+    for attempt in range(3):
+        try:
+            r = requests.request(method, url, allow_redirects=False, **kwargs)
+        except requests.RequestException:
+            raise RuntimeError("Network error; stopped safely.") from None
+        if r.status_code in expected:
+            return r
+        status = r.status_code
+        code = r.headers.get("X-Error-Code", "")
+        delay = r.headers.get("Retry-After", "")
+        retry = (
+            url.startswith(API + "/")
+            and status == 429
+            and code in ("rate_limit_exceeded", "concurrency_limit_exceeded")
+            and r.headers.get("X-Should-Retry", "").lower() != "false"
+            and delay.isdigit()
+            and 0 <= int(delay) <= 60
+            and attempt < 2
+        )
         r.close()
-        raise RuntimeError(f"Request failed: HTTP {r.status_code}; no automatic retry.")
-    return r
+        if not retry:
+            raise RuntimeError(f"HTTP {status}; stopped safely.")
+        print("Temporary API limit; respecting Retry-After.")
+        time.sleep(max(1, int(delay)) + 1)
 
 
 def read_json(method, path, headers, body=None, expected=(200,), timeout=25):
@@ -263,7 +278,7 @@ def join_scenes(clips, output):
 
 
 def download_image(auth, job_id, path):
-    deadline = time.monotonic() + 120
+    deadline = time.monotonic() + 180
     while True:
         job = read_json("GET", "/images/generations/" + job_id, auth)
         require(job.get("id") == job_id and job.get("model") == IMAGE, "Image job identity mismatch.")
@@ -349,17 +364,15 @@ def preview_video():
         del voice
         total=sum(c[2] for _,caps,_ in speech for c in caps)
         require(30<=total<=65,'Pilot narration outside duration limits.')
-        jobs=[]
+        clips=[]; durations=[]
         for i,scene in enumerate(plan['scenes']):
             check_budget(auth)
             check_model(auth,"image",IMAGE)
             job=read_json("POST","/images/generations",auth,{"model":IMAGE,"n":1,"size":"1024x1792","prompt":"Original premium cinematic science documentary illustration, "+scene['visual']+", realistic lighting, deep navy cyan and warm highlights, vertical composition, main subject centered, no lettering or typography or logos, no watermark"},expected=(200,202))
-            jobs.append(str(uuid.UUID(job["id"])))
             print(f"Scene {i+1}/{SCENE_COUNT}: image submitted.")
-        clips=[]; durations=[]
-        for i,(audio,captions,method) in enumerate(speech):
             picture=root/f"picture-{i}.png"
-            download_image(auth,jobs[i],picture)
+            download_image(auth,str(uuid.UUID(job["id"])),picture)
+            audio,captions,method=speech[i]
             clip,duration=render_scene(picture,audio,captions,i,root)
             clips.append(clip); durations.append(duration)
             print(f"Scene {i+1}/{SCENE_COUNT} rendered: {method}.")
