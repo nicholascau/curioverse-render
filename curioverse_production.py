@@ -10,7 +10,8 @@ from prefect import flow
 from prefect.blocks.system import Secret
 import curioverse_render_engine as v4
 import curioverse_long_engine as long_engine
-from curioverse_render_engine import API, UPLOAD, CHAT, IMAGE, MAX_VIDEO, require, request, read_json, check_budget, check_model, load_voice, make_speech, download_image
+from curioverse_render_engine import API, UPLOAD, MAX_VIDEO, require, request, load_voice, make_speech
+from curioverse_cf_ai import CHAT, IMAGE, read_json, check_budget, check_model, download_image
 
 
 CONTROL = UPLOAD.rsplit('/',1)[0] + '/production/'
@@ -324,7 +325,7 @@ def preview_video(kind='intro', scheduled=False, period='manual'):
         kind='long' if when.hour==20 else 'short'
         period='long' if kind=='long' else ('am' if when.hour==12 else 'pm')
     start=time.monotonic()
-    auth={'Authorization':'Bearer '+Secret.load('curioverse-xkiro').get()}
+    auth={'Authorization':'Bearer '+Secret.load('curioverse-video-upload').get()}
     control={'Authorization':'Bearer '+Secret.load('curioverse-video-upload').get()}
     history=ctl(control,'history',{})
     mode=history['mode']
@@ -380,7 +381,7 @@ def preview_video(kind='intro', scheduled=False, period='manual'):
                     captions,method=make_speech(voice,scene['narration'],audio)
                 check_budget(auth); check_model(auth,'image',IMAGE)
                 job=read_json('POST','/images/generations',auth,{'model':IMAGE,'n':1,'size':'1792x1024' if kind=='long' else '1024x1792','prompt':'Original cinematic scientific illustration, '+scene['visual']+', no lettering, logos or watermark'},expected=(200,202))
-                picture=root/f'picture-{i}.png'; download_image(auth,str(uuid.UUID(job['id'])),picture)
+                picture=root/f'picture-{i}.png'; download_image(auth,job,picture)
                 if kind=='long':
                     if i==0:thumb=long_engine.thumbnail(picture,hook,root)
                     clip,duration=long_engine.render_scene(picture,audio,captions,i,root)
